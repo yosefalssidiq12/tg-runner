@@ -48,6 +48,14 @@ jobs:
                   done = True
                   break
           assert done, "flood anchor not found"
+          done2 = False
+          for i, l in enumerate(lines):
+              if "-protocol_whitelist" in l and "file,http,https" in l:
+                  ind = l[: len(l) - len(l.lstrip())]
+                  lines.insert(i + 1, ind + '"-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",')
+                  done2 = True
+                  break
+          assert done2, "ffmpeg anchor not found"
           p.write_text("\n".join(lines))
           print("PATCHED seek-on-flood")
           PY
