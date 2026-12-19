@@ -30,6 +30,18 @@ jobs:
         env:
           TG_TARGET: ${{ secrets.TG_TARGET }}
         run: printf '%s' "$TG_TARGET" > target.json
+      - name: seed
+        run: |
+          python3 - <<'PY'
+          import sqlite3, pathlib
+          p = pathlib.Path(".state/ecom.sqlite3")
+          p.parent.mkdir(parents=True, exist_ok=True)
+          db = sqlite3.connect(p)
+          db.execute("CREATE TABLE IF NOT EXISTS sent(k TEXT PRIMARY KEY, msg INTEGER, size INTEGER)")
+          db.execute("INSERT OR REPLACE INTO sent(k,msg,size) VALUES(?,?,?)", ("parts:7", 11, 0))
+          db.commit()
+          print("SEEDED parts:7=11")
+          PY
       - name: patch
         run: |
           python3 - <<'PY'
@@ -40,13 +52,17 @@ jobs:
 
           s = s.replace("MAXPART = 1_900_000_000", "MAXPART = 700_000_000")
           s = s.replace("guarded(c.send_file, ent, fh,", "guarded(c.send_file, ent, str(p),")
-          s = s.replace("seg = max(30.0, dur * target / max(est_bytes, 1) * 0.90)", "seg = 1e9")
-          if "import threading" not in s:
+          s = s.replace("seg = max(30.0, dur * target / max(est_bytes, 1) * 0.90)", "seg = float(seg_time) if seg_time else 1e9")
+          s = s.replace("def stream_parts(url, outdir, est_bytes, target=MAXPART):",
+                        "def stream_parts(url, outdir, est_bytes, target=MAXPART, ss=0.0, seg_time=None):")
+          s = s.replace('"-i", url, "-c", "copy"', '"-ss", str(ss), "-i", url, "-c", "copy"')
+          if "threading, time" not in s:
               s = s.replace("import argparse, asyncio, json, os, re, sqlite3, subprocess, sys, tempfile, time",
                             "import argparse, asyncio, json, os, re, sqlite3, subprocess, sys, tempfile, threading, time", 1)
 
           lines = s.split("\n")
 
+          # ffmpeg retry instead of hard failure
           out = []
           for l in lines:
               if 'raise RuntimeError("ffmpeg failed: ' in l:
@@ -58,6 +74,7 @@ jobs:
                   out.append(l)
           lines = out
 
+          # per-part skip + record
           res = []
           for l in lines:
               res.append(l)
@@ -76,6 +93,62 @@ jobs:
               res.append(l)
           lines = res
 
+          # resume block replaces the plain download call
+          OLD = [
+              '                    parts = stream_parts(v["url"], work, float(v.get("est_mb", 0)) * 1e6)',
+          ]
+          NEW = [
+              "                    n_prev = None",
+              '                    _r = db.execute("SELECT msg FROM sent WHERE k=?", ("parts:%s" % v["order"],)).fetchone()',
+              "                    if _r:",
+              "                        n_prev = _r[0]",
+              "                    poff = 0",
+              "                    seg_time = None",
+              "                    ss = 0.0",
+              "                    if n_prev:",
+              '                        _dur = probe_duration(v["url"])',
+              "                        _seg = _dur / float(n_prev)",
+              "                        seg_time = _seg",
+              "                        _miss = 0",
+              "                        for _k in range(1, int(n_prev) + 1):",
+              '                            if not done("part:%s:%d" % (v["order"], _k)):',
+              "                                poff = _k - 1",
+              "                                ss = (_k - 1) * _seg",
+              "                                _miss = 1",
+              "                                break",
+              "                        if not _miss:",
+              '                            print("PARTSALLDONE %s" % v["order"], flush=True)',
+              '                            record("vid:%s:%s" % (v["order"], v["url"]), 0, 0)',
+              "                            continue",
+              "                    parts = _pre.pop(v['order'], None)",
+              "                    if parts is None:",
+              '                        parts = stream_parts(v["url"], work, float(v.get("est_mb", 0)) * 1e6, ss=ss, seg_time=seg_time)',
+          ]
+          res = []
+          i = 0
+          while i < len(lines):
+              if lines[i:i + 1] == OLD:
+                  res.extend(NEW)
+                  i += 1
+              else:
+                  res.append(lines[i])
+                  i += 1
+          lines = res
+
+          # record the part count for the order, and offset part indexes on resume
+          res = []
+          for l in lines:
+              if l.strip() == "n = len(parts)":
+                  ind = l[: len(l) - len(l.lstrip())]
+                  res.append(ind + "n = int(n_prev) if n_prev else (poff + len(parts))")
+                  res.append(ind + 'record("parts:%s" % v["order"], n, 0)')
+              else:
+                  res.append(l)
+          lines = res
+
+          s = "\n".join(lines)
+
+          # prefetch worker + thread
           WORKER = [
               "    def _prefetch_worker(q):",
               "        while True:",
@@ -85,6 +158,8 @@ jobs:
               "            if v is None:",
               "                return",
               "            try:",
+              "                if db.execute('SELECT 1 FROM sent WHERE k=?', ('parts:%s' % v['order'],)).fetchone():",
+              "                    continue",
               "                d = Path(tempfile.mkdtemp(prefix='pre-', dir=a.workdir))",
               "                _pre[v['order']] = stream_parts(v['url'], d, float(v.get('est_mb', 0)) * 1e6)",
               "                print('PREFETCHED %s' % v['order'], flush=True)",
@@ -104,25 +179,16 @@ jobs:
               res.append(l)
           lines = res
 
-          res = []
-          for l in lines:
-              if 'parts = stream_parts(v["url"], work' in l:
-                  ind = l[: len(l) - len(l.lstrip())]
-                  res.append(ind + "parts = _pre.pop(v['order'], None)")
-                  res.append(ind + "if parts is None:")
-                  res.append(ind + '    parts = stream_parts(v["url"], work, float(v.get("est_mb", 0)) * 1e6)')
-              else:
-                  res.append(l)
-          lines = res
-
           s = "\n".join(lines)
+          s = s.replace("for i, p in enumerate(parts, 1):", "for i, p in enumerate(parts, poff + 1):")
 
-          for needle in ("MAXPART = 700_000_000", "ent, str(p),", "seg = 1e9", "threading, time",
-                         "FFMPEGRETRY", "PARTSKIP", 'record("part:', "_prefetch_worker", "_pre.pop("):
+          for needle in ("MAXPART = 700_000_000", "ent, str(p),", "seg = float(seg_time) if seg_time else 1e9", "threading, time",
+                         "FFMPEGRETRY", "PARTSKIP", 'record("part:', "_prefetch_worker", "_pre.pop(",
+                         "PARTSALLDONE", 'record("parts:', "enumerate(parts, poff + 1)", "ss=ss"):
               assert needle in s, needle
 
           p.write_text(s)
-          print("PATCHED structural v2")
+          print("PATCHED structural v3")
           PY
       - name: deps
         run: |
