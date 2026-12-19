@@ -28,6 +28,29 @@ jobs:
         env:
           TG_TARGET: ${{ secrets.TG_TARGET }}
         run: printf '%s' "$TG_TARGET" > target.json
+      - name: patch
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("ecom_gh.py")
+          lines = p.read_text().split("\n")
+          done = False
+          for i, l in enumerate(lines):
+              if "await asyncio.sleep(e.seconds + 5)" in l:
+                  ind = l[: len(l) - len(l.lstrip())]
+                  ins = [
+                      ind + "for _a in ar:",
+                      ind + "    if hasattr(_a, 'seek'):",
+                      ind + "        try: _a.seek(0)",
+                      ind + "        except Exception: pass",
+                  ]
+                  lines[i:i] = ins
+                  done = True
+                  break
+          assert done, "flood anchor not found"
+          p.write_text("\n".join(lines))
+          print("PATCHED seek-on-flood")
+          PY
       - name: deps
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
