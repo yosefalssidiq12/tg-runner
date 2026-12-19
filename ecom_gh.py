@@ -196,13 +196,15 @@ async def run(a):
     topic = int(tgt["topic"])
 
     async def guarded(fn, *ar, **kw):
-        for _ in range(20):
+        waits = [600, 1200, 2400, 3600]
+        for i in range(12):
             try:
                 return await fn(*ar, **kw)
             except (errors.FloodWaitError, errors.FloodPremiumWaitError) as e:
-                print(f"FLOODWAIT {e.seconds}s", flush=True)
-                await asyncio.sleep(e.seconds + 5)
-        raise RuntimeError("flood wait did not clear")
+                need = max(e.seconds + 60, waits[min(i, len(waits) - 1)])
+                print(f"FLOODWAIT {e.seconds}s sleeping {need}s (try {i + 1})", flush=True)
+                await asyncio.sleep(need)
+        raise RuntimeError("flood wait did not clear after 12 tries")
 
     async def post(text, spec=None):
         await asyncio.sleep(GAP)
