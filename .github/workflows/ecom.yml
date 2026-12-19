@@ -241,7 +241,7 @@ jobs:
               "                                await asyncio.sleep(GAP)",
               "                                from telethon import utils as _u",
               "                                _fp = _u.get_input_peer(ent)",
-              "                                await c.forward_messages(ent, int(_src[0]), from_peer=_fp, reply_to=topic)",
+              "                                await c.forward_messages(_fp, int(_src[0]), from_peer=_fp, reply_to=topic)",
               '                                print("FORWARDED %s <- %s" % (v["order"], _src[0]), flush=True)',
               "                                record(vk, 0, 0)",
               "                                continue",
