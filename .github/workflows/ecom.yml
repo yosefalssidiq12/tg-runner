@@ -78,6 +78,55 @@ jobs:
           s = "\n".join(_o)
 
           lines = s.split("\n")
+          # fast parallel downloader via yt-dlp (replaces single-connection ffmpeg HLS pull)
+          NEWFN = [
+              "def stream_parts(url, outdir, est_bytes, target=MAXPART, ss=0.0, seg_time=None):",
+              "    outdir = Path(outdir)",
+              "    outdir.mkdir(parents=True, exist_ok=True)",
+              "    for f in outdir.glob('part*.mp4'):",
+              "        f.unlink()",
+              "    base = outdir / 'dl.mp4'",
+              "    if base.exists():",
+              "        base.unlink()",
+              "    cmd = ['yt-dlp', '--no-warnings', '-q', '-f', 'bv*+ba/b', '--concurrent-fragments', '8',",
+              "           '-o', str(base), url]",
+              "    ok = False",
+              "    for _ in range(4):",
+              "        r = subprocess.run(cmd, capture_output=True, text=True)",
+              "        if r.returncode == 0 and base.exists() and base.stat().st_size > 0:",
+              "            ok = True",
+              "            break",
+              "        print('DLRETRY ' + (r.stderr or '')[-300:], flush=True)",
+              "        time.sleep(10)",
+              "    if not ok:",
+              "        raise RuntimeError('yt-dlp failed')",
+              "    size = base.stat().st_size",
+              "    if size <= target:",
+              "        final = outdir / 'part000.mp4'",
+              "        base.replace(final)",
+              "        return [final]",
+              "    import math as _m",
+              "    n = int(_m.ceil(size / float(target)))",
+              "    d = probe_duration(str(base))",
+              "    cmd = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', str(base),",
+              "           '-c', 'copy', '-map', '0', '-f', 'segment', '-segment_time',",
+              "           '%.3f' % (d / max(n, 1)), '-reset_timestamps', '1',",
+              "           '-segment_format', 'mp4', str(outdir / 'part%03d.mp4')]",
+              "    subprocess.run(cmd, check=True)",
+              "    base.unlink(missing_ok=True)",
+              "    return sorted(outdir.glob('part*.mp4'))",
+              "",
+              "",
+          ]
+          res = []
+          for l in lines:
+              if l.startswith("def stream_parts(url, outdir, est_bytes, target=MAXPART, ss=0.0, seg_time=None):"):
+                  res.extend(NEWFN)
+                  res.append("def stream_parts_old(url, outdir, est_bytes, target=MAXPART, ss=0.0, seg_time=None):")
+              else:
+                  res.append(l)
+          lines = res
+
 
           # ffmpeg retry instead of hard failure
           out = []
@@ -243,7 +292,7 @@ jobs:
           s = "\n".join(lines)
           s = s.replace("for i, p in enumerate(parts, 1):", "for i, p in enumerate(parts, poff + 1):")
 
-          for needle in ("_up[0] = True", "st_size >= 1_000_000", "FORWARDED", "check_same_thread=False", "MAXPART = 700_000_000", "ent, str(p),", "seg = float(seg_time) if seg_time else 1e9", "threading, time",
+          for needle in ("def stream_parts_old", "yt-dlp", "_up[0] = True", "st_size >= 1_000_000", "FORWARDED", "check_same_thread=False", "MAXPART = 700_000_000", "ent, str(p),", "seg = float(seg_time) if seg_time else 1e9", "threading, time",
                          "FFMPEGRETRY", "PARTSKIP", 'record("part:', "_prefetch_worker", "_pre.pop(",
                          "PARTSALLDONE", 'record("parts:', "enumerate(parts, poff + 1)", "ss=ss"):
               assert needle in s, needle
@@ -254,7 +303,7 @@ jobs:
       - name: deps
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-          python3 -m pip install --quiet telethon
+          python3 -m pip install --quiet telethon yt-dlp
       - name: run
         env:
           TG_API_ID: ${{ secrets.TG_API_ID }}
