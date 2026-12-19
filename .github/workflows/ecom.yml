@@ -95,11 +95,22 @@ jobs:
           res = []
           for l in lines:
               res.append(l)
-              if l.strip().startswith("for i, p in enumerate(parts, 1):"):
+              if l.strip().startswith("for i, p in enumerate(parts, poff + 1):") or l.strip().startswith("for i, p in enumerate(parts, 1):"):
                   ind = l[: len(l) - len(l.lstrip())] + "    "
                   res.append(ind + 'if done("part:%s:%d" % (v["order"], i)):')
                   res.append(ind + '    print("PARTSKIP %d/%d" % (i, n), flush=True)')
                   res.append(ind + "    continue")
+          lines = res
+
+          res = []
+          for l in lines:
+              if l.strip().startswith("for i, p in enumerate(parts, 1):"):
+                  ind = l[: len(l) - len(l.lstrip())]
+                  res.append(ind + "_up[0] = True")
+              if l.strip() == "record(vk, first, 0)":
+                  ind = l[: len(l) - len(l.lstrip())]
+                  res.append(ind + "_up[0] = False")
+              res.append(l)
           lines = res
 
           res = []
@@ -201,8 +212,8 @@ jobs:
           WORKER = [
               "    def _prefetch_worker(q):",
               "        while True:",
-              "            while len(_pre) >= 3:",
-              "                time.sleep(5)",
+              "            while len(_pre) >= 3 or not _up[0]:",
+              "                time.sleep(3)",
               "            v = q.pop(0) if q else None",
               "            if v is None:",
               "                return",
@@ -222,6 +233,7 @@ jobs:
           for l in lines:
               if l.strip().startswith("def ents(spec, text):"):
                   res.append("    _pre = {}")
+                  res.append("    _up = [False]")
                   res.extend(WORKER)
                   res.append("    _q = [v for v in rows if v['order'] >= a.start_order and not done('vid:%s:%s' % (v['order'], v['url']))]")
                   res.append("    threading.Thread(target=_prefetch_worker, args=(_q,), daemon=True).start()")
@@ -231,7 +243,7 @@ jobs:
           s = "\n".join(lines)
           s = s.replace("for i, p in enumerate(parts, 1):", "for i, p in enumerate(parts, poff + 1):")
 
-          for needle in ("st_size >= 1_000_000", "FORWARDED", "check_same_thread=False", "MAXPART = 700_000_000", "ent, str(p),", "seg = float(seg_time) if seg_time else 1e9", "threading, time",
+          for needle in ("_up[0] = True", "st_size >= 1_000_000", "FORWARDED", "check_same_thread=False", "MAXPART = 700_000_000", "ent, str(p),", "seg = float(seg_time) if seg_time else 1e9", "threading, time",
                          "FFMPEGRETRY", "PARTSKIP", 'record("part:', "_prefetch_worker", "_pre.pop(",
                          "PARTSALLDONE", 'record("parts:', "enumerate(parts, poff + 1)", "ss=ss"):
               assert needle in s, needle
@@ -252,7 +264,7 @@ jobs:
           printf '%s' "$TG_SESSION" > "$RUNNER_TEMP/session.txt"
           git config user.email "runner@users.noreply.github.com"
           git config user.name "tg-runner"
-          ( while true; do sleep 180; git add -f .state/ecom.sqlite3 2>/dev/null && git commit -q -m "state" 2>/dev/null && git push -q 2>/dev/null; done ) &
+          ( while true; do sleep 180; { git add -f .state/ecom.sqlite3 && git commit -q -m "state" && git push -q; } >/dev/null 2>&1; done ) &
           python3 ecom_gh.py --manifest batch.json --target target.json \
             --session "$RUNNER_TEMP/session.txt" --workdir "$GITHUB_WORKSPACE/.state" \
             --start-order "${{ inputs.start_order }}" --limit "${{ inputs.limit }}" \
