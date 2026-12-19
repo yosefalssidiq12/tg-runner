@@ -13,7 +13,7 @@ import argparse, asyncio, json, os, re, sqlite3, subprocess, sys, tempfile, thre
 from pathlib import Path
 
 MAXPART = 1_900_000_000
-GAP = 4
+GAP = 240
 SEP = "──────────"
 
 
@@ -196,12 +196,12 @@ async def run(a):
     topic = int(tgt["topic"])
 
     async def guarded(fn, *ar, **kw):
-        waits = [600, 1200, 2400, 3600]
+        waits = [300, 600, 1200, 2400]
         for i in range(12):
             try:
                 return await fn(*ar, **kw)
             except (errors.FloodWaitError, errors.FloodPremiumWaitError) as e:
-                need = max(e.seconds + 60, waits[min(i, len(waits) - 1)])
+                need = max(e.seconds * 1.1, waits[min(i, len(waits) - 1)])
                 print(f"FLOODWAIT {e.seconds}s sleeping {need}s (try {i + 1})", flush=True)
                 await asyncio.sleep(need)
         raise RuntimeError("flood wait did not clear after 12 tries")
@@ -322,7 +322,7 @@ if __name__ == "__main__":
     p.add_argument("--start-order", type=int, default=0)
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--skip-duplicates", type=int, default=0)
-    p.add_argument("--prefetch", type=int, default=4)
+    p.add_argument("--prefetch", type=int, default=2)
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--measure", type=int, default=0, help="download only N videos and print MB/s")
     a = p.parse_args()
