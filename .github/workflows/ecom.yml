@@ -12,7 +12,7 @@ on:
         description: "1 = skip repeated hls_url"
         default: "0"
 concurrency:
-  group: tg-client
+  group: tg-client-ecom
   cancel-in-progress: false
 permissions:
   contents: write
@@ -56,16 +56,16 @@ jobs:
         env:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
-          TG_SESSION: ${{ secrets.TG_SESSION }}
+          TG_SESSION: ${{ secrets.TG_SESSION_2 || secrets.TG_SESSION }}
         run: |
           printf '%s' "$TG_SESSION" > "$RUNNER_TEMP/session.txt"
           git config user.email "runner@users.noreply.github.com"
           git config user.name "tg-runner"
-          ( while true; do sleep 180; { git add -f .state/ecom.sqlite3 && git commit -q -m "state" && git push -q; } >/dev/null 2>&1; done ) &
+          ( while true; do sleep 180; { git add -f .state/ecom.sqlite3 && git commit -q -m "state" && (git pull -q --rebase || true) && git push -q; } >/dev/null 2>&1; done ) &
           python3 ecom_gh.py --manifest batch.json --target target.json \
             --session "$RUNNER_TEMP/session.txt" --workdir "$GITHUB_WORKSPACE/.state" \
             --start-order "${{ inputs.start_order }}" --limit "${{ inputs.limit }}" \
-            --skip-duplicates "${{ inputs.skip_duplicates }}" --prefetch 2
+            --skip-duplicates "${{ inputs.skip_duplicates }}" --prefetch 4
       - name: save-state
         if: always()
         run: |
