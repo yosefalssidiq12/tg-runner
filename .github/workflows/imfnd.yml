@@ -6,7 +6,7 @@ on:
         description: max videos (0 = all)
         default: "0"
 concurrency:
-  group: tg-client
+  group: tg-client-imfnd
   cancel-in-progress: false
 permissions:
   contents: write
