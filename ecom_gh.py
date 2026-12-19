@@ -9,7 +9,7 @@ Layout (taken from the user's own edited messages):
   parts        : "... — جزء k من n" before the colon
 Strict order: chapter, then for every video its title and then its video.
 """
-import argparse, asyncio, json, os, re, sqlite3, subprocess, sys, tempfile, time
+import argparse, asyncio, json, os, re, sqlite3, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 MAXPART = 1_900_000_000
@@ -69,25 +69,65 @@ def probe_duration(url):
         return 0.0
 
 
-def stream_parts(url, outdir, est_bytes, target=MAXPART):
+def stream_parts(url, outdir, est_bytes, target=MAXPART, ss=0.0, seg_time=None):
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    for f in outdir.glob('part*.mp4'):
+        f.unlink()
+    base = outdir / 'dl.mp4'
+    if base.exists():
+        base.unlink()
+    cmd = ['yt-dlp', '--no-warnings', '-q', '-f', 'bv*+ba/b', '--concurrent-fragments', '8',
+           '-o', str(base), url]
+    ok = False
+    for _ in range(4):
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode == 0 and base.exists() and base.stat().st_size > 0:
+            ok = True
+            break
+        print('DLRETRY ' + (r.stderr or '')[-300:], flush=True)
+        time.sleep(10)
+    if not ok:
+        raise RuntimeError('yt-dlp failed')
+    size = base.stat().st_size
+    if size <= target:
+        final = outdir / 'part000.mp4'
+        base.replace(final)
+        return [final]
+    import math as _m
+    n = int(_m.ceil(size / float(target)))
+    d = probe_duration(str(base))
+    cmd = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', str(base),
+           '-c', 'copy', '-map', '0', '-f', 'segment', '-segment_time',
+           '%.3f' % (d / max(n, 1)), '-reset_timestamps', '1',
+           '-segment_format', 'mp4', str(outdir / 'part%03d.mp4')]
+    subprocess.run(cmd, check=True)
+    base.unlink(missing_ok=True)
+    return sorted(outdir.glob('part*.mp4'))
+
+
+def stream_parts_old(url, outdir, est_bytes, target=MAXPART, ss=0.0, seg_time=None):
     outdir = Path(outdir)
     dur = probe_duration(url)
     if dur <= 0:
         raise RuntimeError("cannot probe duration")
-    seg = max(30.0, dur * target / max(est_bytes, 1) * 0.90)
+    seg = float(seg_time) if seg_time else 1e9
     for _ in range(10):
         for f in outdir.glob("part*.mp4"):
             f.unlink()
         cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
-               "-i", url, "-c", "copy", "-map", "0", "-f", "segment",
+               "-ss", str(ss), "-i", url, "-c", "copy", "-map", "0", "-f", "segment",
                "-segment_time", f"{seg:.3f}", "-reset_timestamps", "1",
                "-segment_format", "mp4", str(outdir / "part%03d.mp4")]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
-            raise RuntimeError("ffmpeg failed: " + (r.stderr or "")[-300:])
+            print("FFMPEGRETRY " + (r.stderr or "")[-200:], flush=True)
+            time.sleep(10)
+            continue
         parts = sorted(outdir.glob("part*.mp4"))
         if parts and all(p.stat().st_size <= target for p in parts):
+            parts = [p for p in parts if p.stat().st_size >= 1_000_000]
             return parts
         seg *= 0.75
     raise RuntimeError("segmentation did not converge")
@@ -110,7 +150,7 @@ async def run(a):
     c = TelegramClient(StringSession(Path(a.session).read_text().strip()),
                        int(os.environ["TG_API_ID"]), os.environ["TG_API_HASH"],
                        request_retries=0, connection_retries=0, flood_sleep_threshold=0)
-    db = sqlite3.connect(ledger)
+    db = sqlite3.connect(ledger, check_same_thread=False)
     db.execute("CREATE TABLE IF NOT EXISTS sent(k TEXT PRIMARY KEY, msg INTEGER, size INTEGER)")
     db.commit()
 
@@ -121,6 +161,27 @@ async def run(a):
         db.execute("INSERT OR REPLACE INTO sent(k,msg,size) VALUES(?,?,?)", (k, msg, size))
         db.commit()
 
+    _pre = {}
+    _up = [False]
+    def _prefetch_worker(q):
+        while True:
+            while len(_pre) >= 3 or not _up[0]:
+                time.sleep(3)
+            v = q.pop(0) if q else None
+            if v is None:
+                return
+            try:
+                if db.execute('SELECT 1 FROM sent WHERE k=?', ('parts:%s' % v['order'],)).fetchone():
+                    continue
+                d = Path(tempfile.mkdtemp(prefix='pre-', dir=a.workdir))
+                _pre[v['order']] = stream_parts(v['url'], d, float(v.get('est_mb', 0)) * 1e6)
+                print('PREFETCHED %s' % v['order'], flush=True)
+            except Exception as e:
+                print('PREFETCHFAIL %s %s' % (v['order'], e), flush=True)
+
+
+    _q = [v for v in rows if v['order'] >= a.start_order and not done('vid:%s:%s' % (v['order'], v['url']))]
+    threading.Thread(target=_prefetch_worker, args=(_q,), daemon=True).start()
     def ents(spec, text):
         out = []
         for kind, off, ln in spec or []:
@@ -179,7 +240,7 @@ async def run(a):
                     if v["order"] < a.start_order or done(vk):
                         continue
                     if a.skip_duplicates and done(f"url:{v['url']}"):
-                        print(f"SKIPDUP {v['title'][:60]}", flush=True)
+                        print("SKIPDUP %s" % v["title"][:60], flush=True)
                         record(vk, 0, 0)
                         continue
                     if a.limit and a.uploaded >= a.limit:
@@ -187,17 +248,46 @@ async def run(a):
                         return
                     print(f"START {v['title'][:70]}", flush=True)
                     t0 = time.time()
-                    parts = stream_parts(v["url"], work, float(v.get("est_mb", 0)) * 1e6)
-                    n = len(parts)
+                    n_prev = None
+                    _r = db.execute("SELECT msg FROM sent WHERE k=?", ("parts:%s" % v["order"],)).fetchone()
+                    if _r:
+                        n_prev = _r[0]
+                    poff = 0
+                    seg_time = None
+                    ss = 0.0
+                    if n_prev:
+                        _dur = probe_duration(v["url"])
+                        _seg = _dur / float(n_prev)
+                        seg_time = _seg
+                        _miss = 0
+                        for _k in range(1, int(n_prev) + 1):
+                            if not done("part:%s:%d" % (v["order"], _k)):
+                                poff = _k - 1
+                                ss = (_k - 1) * _seg
+                                _miss = 1
+                                break
+                        if not _miss:
+                            print("PARTSALLDONE %s" % v["order"], flush=True)
+                            record("vid:%s:%s" % (v["order"], v["url"]), 0, 0)
+                            continue
+                    parts = _pre.pop(v['order'], None)
+                    if parts is None:
+                        parts = stream_parts(v["url"], work, float(v.get("est_mb", 0)) * 1e6, ss=ss, seg_time=seg_time)
+                    n = int(n_prev) if n_prev else (poff + len(parts))
+                    record("parts:%s" % v["order"], n, 0)
                     print(f"PARTS {n} in {time.time()-t0:.1f}s", flush=True)
                     first = None
-                    for i, p in enumerate(parts, 1):
+                    _up[0] = True
+                    for i, p in enumerate(parts, poff + 1):
+                        if done("part:%s:%d" % (v["order"], i)):
+                            print("PARTSKIP %d/%d" % (i, n), flush=True)
+                            continue
                         vt, vs = item_text(ci, j, v["title"], i, n)
                         await post_uniq(vt, vs)
                         t_up = time.time()
                         with p.open("rb") as fh:
                             m = await asyncio.wait_for(
-                                guarded(c.send_file, ent, fh, caption="", reply_to=topic,
+                                guarded(c.send_file, ent, str(p), caption="", reply_to=topic,
                                         attributes=[DocumentAttributeFilename(p.name)],
                                         force_document=True), 10800)
                         size = p.stat().st_size
@@ -209,7 +299,9 @@ async def run(a):
                               f"({size/max(el,0.01)/1e6:.2f} MB/s)", flush=True)
                         if first is None:
                             first = m.id
+                        record("part:%s:%d" % (v["order"], i), m.id, size)
                         p.unlink(missing_ok=True)
+                    _up[0] = False
                     record(vk, first, 0)
                     record(f"url:{v['url']}", first, 0)
                     a.uploaded += 1
