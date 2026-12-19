@@ -65,7 +65,7 @@ jobs:
           python3 ecom_gh.py --manifest batch.json --target target.json \
             --session "$RUNNER_TEMP/session.txt" --workdir "$GITHUB_WORKSPACE/.state" \
             --start-order "${{ inputs.start_order }}" --limit "${{ inputs.limit }}" \
-            --skip-duplicates "${{ inputs.skip_duplicates }}" --prefetch 4
+            --skip-duplicates "${{ inputs.skip_duplicates }}" --prefetch 2
       - name: save-state
         if: always()
         run: |
