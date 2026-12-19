@@ -56,7 +56,6 @@ jobs:
           p = Path("ecom_gh.py")
           s = p.read_text()
 
-          s = s.replace("MAXPART = 1_900_000_000", "MAXPART = 700_000_000")
           s = s.replace("guarded(c.send_file, ent, fh,", "guarded(c.send_file, ent, str(p),")
           s = s.replace("db = sqlite3.connect(ledger)", "db = sqlite3.connect(ledger, check_same_thread=False)")
           s = s.replace("seg = max(30.0, dur * target / max(est_bytes, 1) * 0.90)", "seg = float(seg_time) if seg_time else 1e9")
@@ -292,7 +291,7 @@ jobs:
           s = "\n".join(lines)
           s = s.replace("for i, p in enumerate(parts, 1):", "for i, p in enumerate(parts, poff + 1):")
 
-          for needle in ("def stream_parts_old", "yt-dlp", "_up[0] = True", "st_size >= 1_000_000", "FORWARDED", "check_same_thread=False", "MAXPART = 700_000_000", "ent, str(p),", "seg = float(seg_time) if seg_time else 1e9", "threading, time",
+          for needle in ("MAXPART = 1_900_000_000", "def stream_parts_old", "yt-dlp", "_up[0] = True", "st_size >= 1_000_000", "FORWARDED", "check_same_thread=False", "ent, str(p),", "seg = float(seg_time) if seg_time else 1e9", "threading, time",
                          "FFMPEGRETRY", "PARTSKIP", 'record("part:', "_prefetch_worker", "_pre.pop(",
                          "PARTSALLDONE", 'record("parts:', "enumerate(parts, poff + 1)", "ss=ss"):
               assert needle in s, needle
