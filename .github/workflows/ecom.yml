@@ -37,6 +37,7 @@ jobs:
           p = Path("ecom_gh.py")
           s = p.read_text()
           s = s.replace("MAXPART = 1_900_000_000", "MAXPART = 700_000_000")
+          s = s.replace("guarded(c.send_file, ent, fh,", "guarded(c.send_file, ent, str(p),")
           lines = s.split("\n")
 
           out = []
@@ -70,6 +71,7 @@ jobs:
 
           s = "\n".join(lines)
           assert "MAXPART = 700_000_000" in s
+          assert "ent, str(p)," in s
           assert "FFMPEGRETRY" in s
           assert "PARTSKIP" in s
           assert 'record("part:' in s
