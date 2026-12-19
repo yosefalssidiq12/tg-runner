@@ -1,0 +1,42 @@
+name: imfnd-upload
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: max videos (0 = all)
+        default: "0"
+concurrency:
+  group: tg-client
+  cancel-in-progress: false
+permissions:
+  contents: write
+  id-token: write
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: deps
+        run: python3 -m pip install --quiet telethon google-auth google-api-python-client
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/1053857006974/locations/global/workloadIdentityPools/github/providers/github-oidc
+          service_account: drive-reader@n8n-imfnd-510713.iam.gserviceaccount.com
+      - name: run
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION: ${{ secrets.TG_SESSION }}
+        run: |
+          printf '%s' "$TG_SESSION" > "$RUNNER_TEMP/session.txt"
+          git config user.email "runner@users.noreply.github.com"
+          git config user.name "tg-runner"
+          python3 imfnd_gh.py --manifest imfnd.json --session "$RUNNER_TEMP/session.txt" \
+            --workdir "$GITHUB_WORKSPACE/.state" --limit "${{ inputs.limit }}"
+      - name: save-state
+        if: always()
+        run: |
+          git add -f .state/imfnd.sqlite3 2>/dev/null || true
+          git commit -q -m "imfnd state" 2>/dev/null || true
+          git push -q 2>/dev/null || true
