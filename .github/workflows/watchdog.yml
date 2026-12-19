@@ -7,26 +7,29 @@ permissions:
   contents: read
   actions: write
 jobs:
-  watchdog:
+  alternate:
     runs-on: ubuntu-latest
     steps:
-      - name: restart if dead
+      - name: alternate between ecom and imfnd
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -u
           REPO="${{ github.repository }}"
-          LAST=$(gh api "repos/$REPO/actions/workflows/ecom.yml/runs?per_page=1" --jq '.workflow_runs[0] | [.status, (.conclusion // "none")] | @tsv')
-          ST=$(echo "$LAST" | cut -f1)
-          CO=$(echo "$LAST" | cut -f2)
-          echo "last run: status=$ST conclusion=$CO"
-          if [ "$ST" = "in_progress" ] || [ "$ST" = "queued" ] || [ "$ST" = "waiting" ] || [ "$ST" = "requested" ]; then
-            echo "active run present; nothing to do"
-            exit 0
+          get() { gh api "repos/$REPO/actions/workflows/$1/runs?per_page=1" --jq '.workflow_runs[0] | [(.status // "none"), (.conclusion // "none"), (.updated_at // "1970-01-01T00:00:00Z")] | @tsv'; }
+          E=$(get ecom.yml); I=$(get imfnd.yml)
+          ES=$(echo "$E" | cut -f1); EC=$(echo "$E" | cut -f2); ET=$(echo "$E" | cut -f3)
+          IS=$(echo "$I" | cut -f1); IC=$(echo "$I" | cut -f2); IT=$(echo "$I" | cut -f3)
+          echo "ecom=$ES/$EC $ET"; echo "imfnd=$IS/$IC $IT"
+          for s in $ES $IS; do
+            case "$s" in in_progress|queued|waiting|requested|pending) echo "a run is active; skip"; exit 0;; esac
+          done
+          if [ "$EC" = "success" ]; then
+            if [ "$IS" = "success" ]; then echo "both done"; exit 0; fi
+            gh workflow run imfnd.yml -f limit=1; echo "dispatched imfnd (ecom finished)"; exit 0
           fi
-          if [ "$CO" = "success" ]; then
-            echo "last run succeeded; nothing to do"
-            exit 0
+          if [ "$IT" \< "$ET" ]; then
+            gh workflow run imfnd.yml -f limit=1; echo "dispatched imfnd"
+          else
+            gh workflow run ecom.yml -f start_order=0 -f limit=5 -f skip_duplicates=1; echo "dispatched ecom"
           fi
-          gh workflow run ecom.yml -f start_order=0 -f limit=0 -f skip_duplicates=1
-          echo "restarted ecom.yml"
