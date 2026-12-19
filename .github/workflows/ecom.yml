@@ -34,10 +34,17 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+
           p = Path("ecom_gh.py")
           s = p.read_text()
+
           s = s.replace("MAXPART = 1_900_000_000", "MAXPART = 700_000_000")
           s = s.replace("guarded(c.send_file, ent, fh,", "guarded(c.send_file, ent, str(p),")
+          s = s.replace("seg = max(30.0, dur * target / max(est_bytes, 1) * 0.90)", "seg = 1e9")
+          if "import threading" not in s:
+              s = s.replace("import argparse, asyncio, json, os, re, sqlite3, subprocess, sys, tempfile, time",
+                            "import argparse, asyncio, json, os, re, sqlite3, subprocess, sys, tempfile, threading, time", 1)
+
           lines = s.split("\n")
 
           out = []
@@ -69,14 +76,53 @@ jobs:
               res.append(l)
           lines = res
 
+          WORKER = [
+              "    def _prefetch_worker(q):",
+              "        while True:",
+              "            while len(_pre) >= 3:",
+              "                time.sleep(5)",
+              "            v = q.pop(0) if q else None",
+              "            if v is None:",
+              "                return",
+              "            try:",
+              "                d = Path(tempfile.mkdtemp(prefix='pre-', dir=a.workdir))",
+              "                _pre[v['order']] = stream_parts(v['url'], d, float(v.get('est_mb', 0)) * 1e6)",
+              "                print('PREFETCHED %s' % v['order'], flush=True)",
+              "            except Exception as e:",
+              "                print('PREFETCHFAIL %s %s' % (v['order'], e), flush=True)",
+              "",
+              "",
+          ]
+
+          res = []
+          for l in lines:
+              if l.strip().startswith("def ents(spec, text):"):
+                  res.append("    _pre = {}")
+                  res.extend(WORKER)
+                  res.append("    _q = [v for v in rows if v['order'] >= a.start_order and not done('vid:%s:%s' % (v['order'], v['url']))]")
+                  res.append("    threading.Thread(target=_prefetch_worker, args=(_q,), daemon=True).start()")
+              res.append(l)
+          lines = res
+
+          res = []
+          for l in lines:
+              if 'parts = stream_parts(v["url"], work' in l:
+                  ind = l[: len(l) - len(l.lstrip())]
+                  res.append(ind + "parts = _pre.pop(v['order'], None)")
+                  res.append(ind + "if parts is None:")
+                  res.append(ind + '    parts = stream_parts(v["url"], work, float(v.get("est_mb", 0)) * 1e6)')
+              else:
+                  res.append(l)
+          lines = res
+
           s = "\n".join(lines)
-          assert "MAXPART = 700_000_000" in s
-          assert "ent, str(p)," in s
-          assert "FFMPEGRETRY" in s
-          assert "PARTSKIP" in s
-          assert 'record("part:' in s
+
+          for needle in ("MAXPART = 700_000_000", "ent, str(p),", "seg = 1e9", "threading, time",
+                         "FFMPEGRETRY", "PARTSKIP", 'record("part:', "_prefetch_worker", "_pre.pop("):
+              assert needle in s, needle
+
           p.write_text(s)
-          print("PATCHED structural")
+          print("PATCHED structural v2")
           PY
       - name: deps
         run: |
@@ -91,7 +137,7 @@ jobs:
           printf '%s' "$TG_SESSION" > "$RUNNER_TEMP/session.txt"
           git config user.email "runner@users.noreply.github.com"
           git config user.name "tg-runner"
-          ( while true; do sleep 240; git add -f .state/ecom.sqlite3 2>/dev/null && git commit -q -m "state" 2>/dev/null && git push -q 2>/dev/null; done ) &
+          ( while true; do sleep 180; git add -f .state/ecom.sqlite3 2>/dev/null && git commit -q -m "state" 2>/dev/null && git push -q 2>/dev/null; done ) &
           python3 ecom_gh.py --manifest batch.json --target target.json \
             --session "$RUNNER_TEMP/session.txt" --workdir "$GITHUB_WORKSPACE/.state" \
             --start-order "${{ inputs.start_order }}" --limit "${{ inputs.limit }}" \
