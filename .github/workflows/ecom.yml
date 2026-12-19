@@ -67,6 +67,16 @@ jobs:
               s = s.replace("import argparse, asyncio, json, os, re, sqlite3, subprocess, sys, tempfile, time",
                             "import argparse, asyncio, json, os, re, sqlite3, subprocess, sys, tempfile, threading, time", 1)
 
+          # drop tiny tail segments
+          _L = s.split("\n")
+          _o = []
+          for _l in _L:
+              _o.append(_l)
+              if _l.strip() == "if parts and all(p.stat().st_size <= target for p in parts):":
+                  _i = _l[: len(_l) - len(_l.lstrip())] + "    "
+                  _o.append(_i + "parts = [p for p in parts if p.stat().st_size >= 1_000_000]")
+          s = "\n".join(_o)
+
           lines = s.split("\n")
 
           # ffmpeg retry instead of hard failure
@@ -221,7 +231,7 @@ jobs:
           s = "\n".join(lines)
           s = s.replace("for i, p in enumerate(parts, 1):", "for i, p in enumerate(parts, poff + 1):")
 
-          for needle in ("FORWARDED", "check_same_thread=False", "MAXPART = 700_000_000", "ent, str(p),", "seg = float(seg_time) if seg_time else 1e9", "threading, time",
+          for needle in ("st_size >= 1_000_000", "FORWARDED", "check_same_thread=False", "MAXPART = 700_000_000", "ent, str(p),", "seg = float(seg_time) if seg_time else 1e9", "threading, time",
                          "FFMPEGRETRY", "PARTSKIP", 'record("part:', "_prefetch_worker", "_pre.pop(",
                          "PARTSALLDONE", 'record("parts:', "enumerate(parts, poff + 1)", "ss=ss"):
               assert needle in s, needle
